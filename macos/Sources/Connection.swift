@@ -226,17 +226,45 @@ final class Link {
     }
     private(set) var deferred=false
     var onProgress: ((String)->Void)?
+    static func command(_ script:String,_ args:[String]) -> String {
+        func quote(_ s:String)->String {"'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'"}
+        return "bash -c "+quote(script)+" -- "+args.map(quote).joined(separator:" ")
+    }
+    private static func bootstrap() throws -> String {
+        guard let file=Bundle.main.url(forResource:"bootstrap",withExtension:"sh") else {throw Problem("找不到服务端安装包。")}
+        return try String(contentsOf:file,encoding:.utf8)
+    }
+    static func inspect(_ settings:Settings) async throws -> Settings {
+        let link=Link(transient:true)
+        do {
+            var s=try await link.resolve(settings)
+            try link.configure(s)
+            try await link.authenticate()
+            let command=try command(bootstrap(),["--inspect"])
+            let output=try await link.run("/usr/bin/ssh",link.baseArgs+["-T","film-host",command])
+            let paths=output.components(separatedBy:"\n")
+            guard paths.count==2,paths.allSatisfy(LinuxPaths.valid) else {throw Problem("无法识别已有路径，请检查服务器目录。")}
+            s.linux=LinuxPaths()
+            s.directories.program=paths[0]
+            s.directories.data=paths[1]
+            await link.shutdown()
+            return s
+        } catch {
+            await link.shutdown()
+            throw error
+        }
+    }
     private func deploy() async throws -> String {
+        let paths=try current.deploymentPaths()
         try await authenticate()
         let remote=try await run("/usr/bin/ssh",baseArgs+["film-host","echo \"$HOME\""])
         _ = try current.sshConfig(remoteHome:remote)
-        guard let tar=Bundle.main.url(forResource:"server",withExtension:"tar.gz"),
-              let sh=Bundle.main.url(forResource:"bootstrap",withExtension:"sh") else {
+        guard let tar=Bundle.main.url(forResource:"server",withExtension:"tar.gz") else {
             throw Problem("未找到服务端安装包，请使用完整发行版。")
         }
         let bytes=try Data(contentsOf:tar)
         let id=SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()
-        let script=try String(contentsOf:sh,encoding:.utf8).replacingOccurrences(of:"'",with:"'\\''")
+        let script=try Self.command(Self.bootstrap(),[id,paths.program,paths.data])
         onProgress?("正在检查服务器版本…")
         let monitor=Task {
             while !Task.isCancelled {
@@ -247,7 +275,7 @@ final class Link {
             }
         }
         defer {monitor.cancel()}
-        let reply=try await run("/usr/bin/ssh",baseArgs+["-T","film-host","bash -c '"+script+"' -- "+id],timeout:10800,payload:bytes)
+        let reply=try await run("/usr/bin/ssh",baseArgs+["-T","film-host",script],timeout:10800,payload:bytes)
         deferred = reply.hasPrefix("FilmStudio deferred ")
         guard deferred || reply.hasSuffix("FilmStudio ready "+id) else {throw Problem("服务端版本未确认")}
         return remote

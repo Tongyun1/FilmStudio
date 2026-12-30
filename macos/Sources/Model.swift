@@ -25,7 +25,7 @@ import UserNotifications
     private var rsyncTool: String?
     private var messageUntil = Date.distantFuture
     private var lastScan = Date.distantPast
-    private var ledgerOK = true
+    private var ledgerOK = false
     var free: Int64 { Int64((try? URL(fileURLWithPath:settings.destination).deletingLastPathComponent().resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity) ?? 0) }
     var candidates:[GPU] { state.gpus.filter(state.available).sorted { $0.used_mb < $1.used_mb } }
     var pair: [Int] {
@@ -108,6 +108,7 @@ import UserNotifications
     }
     func apply(_ new: Settings) throws {
         _ = try new.sshConfig()
+        _ = try new.deploymentPaths()
         guard canSwitch else { throw Problem("请等待同步、删除或部署结束后再切换。") }
         let changed=settings.serverID != new.serverID
         let next=support.appendingPathComponent(new.serverID+".json")
@@ -147,6 +148,9 @@ import UserNotifications
     }
     func restart(force: Bool = false) {
         guard !settings.host.isEmpty else {showSettings=true;return}
+        guard (try? settings.deploymentPaths()) != nil else {
+            status="设置 Linux 路径";showSettings=true;return
+        }
         let old = ticker, oldWorker = worker, oldScanner = scanner
         cancelLocal()
         let token = generation
@@ -188,6 +192,9 @@ import UserNotifications
                     log(msg)
                     await link.disconnect()
                     guard token==generation else {return}
+                    if msg.contains("Linux 路径") {
+                        status="检查部署";issue=msg;showSettings=true;return
+                    }
                     if msg.contains("找不到可读取的私钥") || msg.contains("SSH 别名") || msg.contains("已取消主机验证") || msg.contains("安装包") || msg.contains("Traceback") || msg.contains("服务器版本") || msg.contains("工作台或下载队列") {
                         status="检查部署";issue=msg;return
                     }

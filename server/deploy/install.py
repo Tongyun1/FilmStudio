@@ -18,7 +18,7 @@ import urllib.parse
 import zipfile
 
 HOME = Path.home()
-ROOT = HOME / ".local/share/filmstudio"
+ROOT = (HOME / ".local/share/filmstudio").resolve()
 STATE = HOME / ".local/state/comfy-studio"
 CURRENT = ROOT / "current"
 LEGACY = ROOT / "legacy"  # Optional administrator-provided link to a 1.4 installation.
@@ -125,7 +125,7 @@ def runtime(release,cuda):
     venv=root/"venv"
     py=venv/"bin/python"
     if not (root/"ready").exists():
-        if shutil.disk_usage(ROOT).free < 18*1024**3: raise ValueError("主目录不足 18 GiB")
+        if shutil.disk_usage(ROOT).free < 18*1024**3: raise ValueError("程序目录可用空间不足 18 GiB")
         note("准备独立 Python 3.12 环境")
         uv=uv_tool()
         if not py.exists():
@@ -154,20 +154,9 @@ def runtime(release,cuda):
 
 
 def data_dir():
-    if (ROOT/"data").is_dir(): return (ROOT/"data").resolve()
-    # 1.4 stores the physical model location in a single YAML mapping.
-    paths=LEGACY/"ComfyUI/extra_model_paths.yaml"
-    if paths.is_file() and (LEGACY/"model_center/h3-lock.json").is_file():
-        text=paths.read_text()
-        match=re.search(r"(?m)^ +base_path: +(/[^\n]+/models)/? *$",text)
-        if not match: raise ValueError("旧版数据盘路径无法识别，已保留原环境")
-        data=Path(match[1]).parent
-        if not (data/"models").is_dir() or not (data/"output").is_dir():
-            raise ValueError("旧数据盘未挂载")
-        link(ROOT/"data",data)
-    else:
-        (ROOT/"data").mkdir()
-    return (ROOT/"data").resolve()
+    # The installer runs under python -I. Load only the sibling in this verified release.
+    import runpy
+    return runpy.run_path(str(SOURCE / "paths.py"))["confirmed"](ROOT)
 
 
 def prepare(release):
@@ -271,12 +260,14 @@ def main():
     for k in list(os.environ):
         if k.lower().endswith("_proxy") or k.startswith(("PIP_","UV_INDEX","UV_DEFAULT_INDEX")): os.environ.pop(k,None)
     os.environ.update(NO_PROXY="*",no_proxy="*",CUDA_VISIBLE_DEVICES="",UV_NO_CONFIG="1",GIT_TERMINAL_PROMPT="0")
-    ROOT.mkdir(parents=True,exist_ok=True)
+    data = data_dir()
     STATE.mkdir(parents=True,exist_ok=True)
     with lock(ROOT/"deploy.lock"):
         release=SOURCE
         if sys.argv[1:]==["--rollback"]: release=(ROOT/"previous").resolve(strict=True)
         if release.parent!=ROOT/"releases": raise ValueError("无效版本目录")
+        if (release/"ready").exists() and (release/"data").resolve(strict=True)!=data:
+            raise ValueError("Linux 路径 · 已安装版本的数据目录不一致")
         if CURRENT.is_symlink() and CURRENT.resolve()!=release and sys.argv[1:]!=["--rollback"]:
             version=lambda r: parse_version((r/"VERSION").read_text())
             if version(CURRENT)>version(release): raise ValueError("服务器版本较新，请更新 Mac 客户端")

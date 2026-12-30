@@ -22,6 +22,7 @@ func read<T: Decodable>(_ type: T.Type, at file: URL) throws -> T {
 }
 
 struct Settings: Codable, Equatable {
+    var linux:LinuxPaths?
     var login:Login?, alias:String?, name:String?
     var host = "", user = "", port = "22", identity = "~/.ssh/id_ed25519"
     var destination = home.appendingPathComponent("Movies/ComfyUI_Shorts").path

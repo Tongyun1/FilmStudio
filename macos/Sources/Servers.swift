@@ -1,10 +1,46 @@
 import Foundation
 
+struct LinuxPaths: Codable, Equatable {
+    var program="", data=""
+    private var confirmation:String?
+    static func valid(_ path:String) -> Bool {
+        guard path.hasPrefix("/") || path.hasPrefix("~/"),
+              path.range(of:#"^~?/[\p{L}\p{N} _./-]+\z"#,options:.regularExpression) != nil else {return false}
+        let parts=path.components(separatedBy:"/").dropFirst()
+        guard path.hasPrefix("~/") || parts.count>1 else {return false}
+        return parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.trimmingCharacters(in:.whitespaces)==$0 }
+    }
+    var problem:String? {
+        if program.isEmpty || data.isEmpty {return "请设置 Linux 程序目录和数据目录。"}
+        guard Self.valid(program),Self.valid(data) else {
+            return "请使用绝对路径或 ~/ 下的子目录，去掉末尾斜杠、特殊符号和相对路径。"
+        }
+        if program==data || program.hasPrefix(data+"/") || (data.hasPrefix(program+"/") && data != program+"/data") {
+            return "请使用独立目录，或将数据放在程序目录的 data 子目录。"
+        }
+        return nil
+    }
+    private func stamp(_ id:String) -> String { digest([id,program,data].joined(separator:"\n")) }
+    mutating func confirm(for id:String) throws {
+        if let problem {throw Problem(problem)}
+        confirmation=stamp(id)
+    }
+    func confirmed(for id:String) -> Bool {problem==nil && confirmation==stamp(id)}
+}
+
 enum Login: String, Codable, CaseIterable {
     case key = "私钥", password = "密码", config = "SSH Config"
 }
 
 extension Settings {
+    var directories:LinuxPaths {
+        get {linux ?? LinuxPaths()}
+        set {linux=newValue}
+    }
+    func deploymentPaths() throws -> LinuxPaths {
+        guard directories.confirmed(for:serverID) else {throw Problem("请先设置并确认这台服务器的 Linux 路径。")}
+        return directories
+    }
     static var userConfig: [String] {
         let file=home.appendingPathComponent(".ssh/config").path
         return fm.fileExists(atPath:file) ? ["-F",file] : []

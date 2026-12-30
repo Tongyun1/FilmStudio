@@ -284,6 +284,8 @@ struct Preferences:View {
     @State private var failure=""
     @State private var confirmKey=false
     @State private var confirmRemove=false
+    @State private var pending:Settings?
+    @State private var confirmPaths=false
     @State private var task:Task<Void,Never>?
     private var locked:Bool {m.verifying || task != nil}
     private var selection:Settings? {m.servers.first{$0.serverID==selected}}
@@ -408,7 +410,26 @@ struct Preferences:View {
                     Button("粘贴 SSH 命令"){importCommand()}.help("例如 ssh -p 2222 user@example.org")
                 }
             }
-            Section("成片同步") {
+            Section {
+                TextField("程序目录",text:$draft.directories.program,prompt:Text("例如 ~/.local/share/filmstudio"))
+                TextField("数据目录",text:$draft.directories.data,prompt:Text("例如 /mnt/storage/filmstudio"))
+                Text("程序目录存放 ComfyUI 和运行环境。数据目录存放模型、素材和成片。已有安装请读取原路径，不会搬移文件。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            } header:{
+                HStack {
+                    Text("Linux 部署路径 · 两项必填")
+                    Spacer()
+                    Button("读取已有路径"){
+                        work {
+                            let result=try await Link.inspect(draft)
+                            try Task.checkCancellation()
+                            draft=result
+                            return "已读取原路径，请核对后保存。"
+                        }
+                    }.help("通过 SSH 只读查询该账号的受管安装")
+                }
+            }
+            Section("Mac 成片同步") {
                 HStack {
                     Text(draft.destination).lineLimit(2).truncationMode(.middle);Spacer()
                     Button("选择文件夹"){
@@ -435,7 +456,7 @@ struct Preferences:View {
             Divider()
             HStack {
                 if locked {ProgressView().controlSize(.small)}
-                Text(locked ? "正在处理 SSH 请求…" : (!failure.isEmpty ? failure : (!info.isEmpty ? info : (m.canSwitch ? "保存后自动部署，下次启动连接所选服务器。" : "请等待当前操作结束后再切换。"))))
+                Text(locked ? "正在处理 SSH 请求…" : (!failure.isEmpty ? failure : (!info.isEmpty ? info : (draft.directories.problem ?? (m.canSwitch ? "保存后自动部署，下次启动连接所选服务器。" : "请等待当前操作结束后再切换。")))))
                     .font(.callout).lineLimit(3).foregroundStyle(failure.isEmpty ? Color.secondary : .orange).textSelection(.enabled)
                 Spacer()
                 Button(locked ? "停止" : "取消"){
@@ -445,24 +466,38 @@ struct Preferences:View {
                     work {
                         let s=try await m.link.resolve(draft)
                         try Task.checkCancellation()
-                        try m.apply(s)
+                        if (try? s.deploymentPaths()) != nil {try m.apply(s)}
+                        else {pending=s;confirmPaths=true}
                         return ""
                     }
-                }.keyboardShortcut(.defaultAction).disabled(locked || !m.canSwitch)
+                }.keyboardShortcut(.defaultAction).disabled(locked || !m.canSwitch || draft.directories.problem != nil)
             }
         }.padding(18).frame(width:765,height:min(642,(NSScreen.main?.visibleFrame.height ?? 790)-75))
         .background(Color(nsColor:.windowBackgroundColor))
         .interactiveDismissDisabled(locked)
         .onChange(of:draft) {_,_ in
-            if task==nil && !info.hasPrefix("已解析剪贴板") && !info.hasPrefix("专用密钥") { info="";failure="" }
+            if task==nil && !info.hasPrefix("已解析剪贴板") && !info.hasPrefix("专用密钥") && !info.hasPrefix("已读取") { info="";failure="" }
         }
         .onAppear {
+            if m.issue.contains("Linux 路径") {failure=m.issue}
             selected=m.settings.host.isEmpty ? nil : m.settings.serverID
             keys=Settings.keys
             if selected==nil {draft.identity=keys.first ?? draft.identity}
             if let text=try? String(contentsOf:home.appendingPathComponent(".ssh/config"),encoding:.utf8) {
                 aliases=Settings.aliases(in:text)
             }
+        }
+        .alert("确认 Linux 部署路径？",isPresented:$confirmPaths,presenting:pending) { server in
+            Button("返回修改",role:.cancel){}
+            Button("确认并部署"){
+                do {
+                    var s=server
+                    try s.directories.confirm(for:server.serverID)
+                    try m.apply(s)
+                } catch {failure=error.localizedDescription}
+            }
+        } message:{server in
+            Text("\(server.endpoint)\n\n程序目录  \(server.directories.program)\n数据目录  \(server.directories.data)\n\n将创建缺失的目录并记住本次选择。已有安装只能沿用原路径。")
         }
         .alert("为此服务器配置免密登录？",isPresented:$confirmKey) {
             Button("取消",role:.cancel){}

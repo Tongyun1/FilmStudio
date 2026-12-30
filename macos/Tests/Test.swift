@@ -32,6 +32,28 @@ import SwiftUI
         precondition(s.host.isEmpty && s.user.isEmpty)
         let old=try JSONDecoder().decode(Settings.self,from:Data(#"{"host":"example.org","user":"artist","port":"22","identity":"~/.ssh/id_rsa","auto":true,"audio":false,"photos":false,"destination":"/tmp/out"}"#.utf8))
         precondition(old.method == .key && old.serverID==digest("artist@example.org:22"))
+        var configured=old
+        let blocked=Model()
+        blocked.settings=old
+        blocked.restart()
+        precondition(blocked.showSettings && !blocked.online)
+        precondition((try? blocked.apply(old)) == nil)
+        for bad in ["","/","~","~/", "relative", "~/x/..", "/tmp/a//b", "/tmp/a;id", "~/$(id)", "~/a\nb"] {
+            precondition(!LinuxPaths.valid(bad))
+        }
+        configured.directories.program="~/apps/电影 工坊"
+        configured.directories.data="~/apps/电影 工坊/releases"
+        precondition(configured.directories.problem != nil)
+        configured.directories.data="/mnt/vol/影片"
+        precondition((try? configured.deploymentPaths()) == nil)
+        try configured.directories.confirm(for:old.serverID)
+        let restored=try JSONDecoder().decode(Settings.self,from:JSONEncoder().encode(configured))
+        precondition(restored.serverID==old.serverID && (try? restored.deploymentPaths()) != nil)
+        configured.directories.data="~/else"
+        precondition((try? configured.deploymentPaths()) == nil)
+        configured=restored;configured.port="2200"
+        precondition((try? configured.deploymentPaths()) == nil)
+        print("PASS mandatory Linux paths, server binding and reconnect")
         let login=try Settings.imported("ssh -p 2222 root@example.org",into:old)
         precondition(login.method == .password && login.port=="2222" && login.user=="root")
         let keyed=try Settings.imported("ssh -i ~/.ssh/id_rsa -p2222 -l root example.org",into:old)

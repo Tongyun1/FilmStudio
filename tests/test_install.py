@@ -5,7 +5,7 @@ import unittest
 import tarfile
 from pathlib import Path
 from unittest.mock import patch,call
-from server.deploy import install as d
+from server.deploy import install as d, paths
 from server.deploy.package import package
 
 class DeploymentTests(unittest.TestCase):
@@ -64,23 +64,81 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(d.CURRENT.resolve(),self.old)
         self.assertEqual(launch.call_args_list,[call(self.new),call(self.old)])
 
-    def test_fresh_data(self):
-        self.assertEqual(d.data_dir(),self.root/"data")
-        self.assertFalse((self.root/"data").is_symlink())
-        self.assertEqual(d.data_dir(),self.root/"data")
-
-    def test_existing_data(self):
-        (d.LEGACY/"ComfyUI").mkdir(parents=True)
-        (d.LEGACY/"model_center").mkdir()
-        (d.LEGACY/"model_center/h3-lock.json").touch()
-        data=self.root/"original"
-        (data/"models").mkdir(parents=True)
-        (data/"output").mkdir()
-        (d.LEGACY/"ComfyUI/extra_model_paths.yaml").write_text("data_disk_models:\n    base_path: "+str(data)+"/models/\n")
-        self.assertEqual(d.data_dir(),data)
-        self.assertTrue((self.root/"data").is_symlink())
+    def test_no_implicit_data(self):
+        with self.assertRaises(ValueError): d.data_dir()
+        self.assertFalse((self.root/"data").exists())
 
     def test_version_ordering(self):
         self.assertLess(d.parse_version("1.5.0"),d.parse_version("1.6.0-dev"))
         self.assertLess(d.parse_version("1.6.0-dev"),d.parse_version("1.6.0"))
         with self.assertRaises(ValueError):d.parse_version("dev")
+
+
+class PathTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home=Path(tmp.name).resolve()
+        self.entry=self.home/".local/share/filmstudio"
+        self.app=self.home/"apps/电影 工坊"
+        self.data=self.home/"media"
+        self.args=[str(self.app), "~/media"]
+
+    def setup_paths(self,*args):
+        return paths.configure(self.home,list(args))
+
+    def test_requires_both(self):
+        for args in [[],["~/app"],["~/app",""],["","~/media"],["--saved"]]:
+            with self.assertRaises((ValueError,OSError)): self.setup_paths(*args)
+        self.assertFalse(any(self.home.iterdir()))
+
+    def test_refuse_before_writing(self):
+        for v in ["/", "~", "~/", "..", "~/../else", "~/foo/./bar", str(self.home), "~/app/",
+                  "~/app//data", "~/bad\npath", "~/x;id", "~/$(id)", "~/.local/state/comfy-studio/x",
+                  str(self.app), str(self.app/"releases"), str(self.app.parent)]:
+            with self.assertRaises(ValueError,msg=v): self.setup_paths(str(self.app),v)
+        self.assertFalse(any(self.home.iterdir()))
+
+    def test_custom_and_reconnect(self):
+        self.assertEqual(self.setup_paths(*self.args),self.app)
+        self.assertEqual(self.entry.resolve(),self.app)
+        self.assertEqual(self.setup_paths("--saved"),self.app)
+        self.assertEqual(self.setup_paths(*self.args),self.app)
+        with patch.object(d,"ROOT",self.app):
+            self.assertEqual(d.data_dir(),self.data)
+        with self.assertRaises(ValueError): self.setup_paths("~/else","~/media")
+        with self.assertRaises(ValueError): self.setup_paths(str(self.app),"~/else")
+        self.assertFalse((self.home/"else").exists())
+        self.data.rmdir()
+        with self.assertRaises(ValueError): self.setup_paths(*self.args)
+        self.assertFalse(self.data.exists())
+
+    def test_direct_data(self):
+        root=self.setup_paths("~/.local/share/filmstudio","~/.local/share/filmstudio/data")
+        self.assertEqual(root,self.entry)
+        self.assertFalse((root/"data").is_symlink())
+        self.assertEqual(paths.confirmed(root),root/"data")
+
+    def test_legacy_adoption(self):
+        release=self.entry/"releases"/("a"*64)
+        release.mkdir(parents=True)
+        self.entry.chmod(0o700)
+        for file in ("ready","install.py"): (release/file).touch()
+        for name in ("output","models"): (self.data/name).mkdir(parents=True)
+        (self.entry/"current").symlink_to(release)
+        for root in [release,self.entry]: (root/"data").symlink_to(self.data)
+        with self.assertRaises(ValueError): self.setup_paths("--saved")
+        with self.assertRaises(ValueError): self.setup_paths(str(self.entry),"~/else")
+        self.assertFalse((self.entry/"paths.json").exists())
+        self.assertEqual(self.setup_paths(str(self.entry),"~/media"),self.entry)
+        self.assertEqual(paths.confirmed(self.entry),self.data)
+
+    def test_preserve_unrelated(self):
+        for folder in (self.data,self.app):
+            folder.mkdir(parents=True)
+            original=folder/"original"
+            original.touch()
+            with self.assertRaises(ValueError): self.setup_paths(*self.args)
+            self.assertTrue(original.is_file())
+            self.assertFalse(self.entry.exists())
+            original.unlink()

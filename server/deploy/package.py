@@ -6,6 +6,7 @@ def files():
     yield BASE/"VERSION","VERSION"
     yield BASE/"LICENSE","LICENSE"
     yield BASE/"server/deploy/install.py","install.py"
+    yield BASE/"server/deploy/paths.py","paths.py"
     model_center=BASE/"server/model_center"
     for path in sorted(model_center.rglob("*")):
         if path.suffix in {".py",".js"} or path.name=="h3-lock.json":
