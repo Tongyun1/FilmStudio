@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>FilmStudio</string>
+<key>CFBundleIdentifier</key><string>org.filmstudio.FilmStudio</string>
+<key>CFBundleName</key><string>电影工坊</string>
+<key>CFBundleDisplayName</key><string>电影工坊</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleIconFile</key><string>FilmStudio.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleShortVersionString</key><string>1.6.0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSMultipleInstancesProhibited</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>通过 SSH 连接 GPU 服务器 并同步生成的成片。</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
