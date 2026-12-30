@@ -18,29 +18,35 @@ struct StudioView: View {
     @State private var unload = false
     @State private var all = false
     @State private var query = ""
+    private var header:some View {
+        HStack(spacing:14) {
+            Image(systemName:"movieclapper.fill").font(.system(size:25)).foregroundStyle(sea)
+            VStack(alignment:.leading,spacing:3) {
+                Text("电影工坊").font(.title2.bold())
+                HStack(spacing:5) {
+                    Circle().fill(m.online ? sea : Color.orange).frame(width:7,height:7)
+                    Text(m.status).help("总控台端口 "+String(8180+m.api.offset))
+                    if let last = m.lastOK {Text((m.online ? "更新 " : "过期数据 ")+last.formatted(date:.omitted,time:.standard))}
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("", selection:$page) {
+                Text("工作台").tag(0)
+                Text("成片库").tag(1)
+                Text("模型中心").tag(2)
+            }.pickerStyle(.segmented).labelsHidden().frame(width:265)
+            Spacer()
+            Button {m.showSettings=true} label:{
+                Label(m.settings.title,systemImage:"server.rack").lineLimit(1).truncationMode(.middle)
+            }.frame(maxWidth:165).disabled(launcher.running).help("管理服务器")
+            Button {m.restart()} label:{Label("重连",systemImage:"arrow.clockwise")}
+            Button {m.showLogs()} label:{Image(systemName:"text.alignleft")}.help("连接日志")
+            Button {m.showSettings = true} label:{Image(systemName:"gearshape")}.help("设置").disabled(launcher.running)
+        }.padding(.horizontal,24).padding(.vertical,17)
+    }
     var body: some View {
         VStack(spacing:0) {
-            HStack(spacing:14) {
-                Image(systemName:"movieclapper.fill").font(.system(size:25)).foregroundStyle(sea)
-                VStack(alignment:.leading,spacing:3) {
-                    Text("电影工坊").font(.title2.bold())
-                    HStack(spacing:5) {
-                        Circle().fill(m.online ? sea : Color.orange).frame(width:7,height:7)
-                        Text(m.status).help("总控台端口 "+String(8180+m.api.offset))
-                        if let last = m.lastOK {Text((m.online ? "更新 " : "过期数据 ")+last.formatted(date:.omitted,time:.standard))}
-                    }.font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Picker("", selection:$page) {
-                    Text("工作台").tag(0)
-                    Text("成片库").tag(1)
-                    Text("模型中心").tag(2)
-                }.pickerStyle(.segmented).labelsHidden().frame(width:265)
-                Spacer()
-                Button {m.restart()} label:{Label("重连",systemImage:"arrow.clockwise")}
-                Button {m.showLogs()} label:{Image(systemName:"text.alignleft")}.help("连接日志")
-                Button {m.showSettings = true} label:{Image(systemName:"gearshape")}.help("设置").disabled(launcher.running)
-            }.padding(.horizontal,24).padding(.vertical,17)
+            header
             Divider()
             if !m.updateVersion.isEmpty {
                 HStack {
@@ -105,7 +111,7 @@ struct StudioView: View {
                         Image(systemName:"cpu").font(.system(size:34)).foregroundStyle(sea)
                         Text(m.online ? "暂无显卡数据" : "等待 服务器 连接").font(.headline)
                         Text(m.online ? "请检查服务器 nvidia-smi 状态" : "连接后可选择显卡并打开 ComfyUI 画布").foregroundStyle(.secondary)
-                        if m.status == "需要认证" { Button(m.verifying ? "等待解锁…" : "解锁 SSH 私钥"){m.auth(remember:false)}.disabled(m.verifying).buttonStyle(.borderedProminent).tint(sea) }
+                        if m.status == "需要认证" && m.settings.method == .key { Button(m.verifying ? "等待解锁…" : "解锁 SSH 私钥"){m.auth(remember:false)}.disabled(m.verifying).buttonStyle(.borderedProminent).tint(sea) }
                     }.frame(maxWidth:.infinity,minHeight:150).padding().background(.background,in:RoundedRectangle(cornerRadius:14))
                 } else {
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:12),count:4),spacing:12) {
@@ -270,44 +276,205 @@ struct StudioView: View {
 struct Preferences:View {
     @ObservedObject var m:Model
     @State var draft:Settings
-    @State private var remember = false
-    var body:some View {
-        VStack(alignment:.leading) {
-            Text("电影工坊设置").font(.title2.bold())
-            Form {
-                Section("Linux GPU 服务器 · SSH") {
-                    TextField("主机",text:$draft.host,prompt:Text("服务器 IP 或域名"))
-                    TextField("登录名",text:$draft.user)
-                    TextField("端口",text:$draft.port)
-                    TextField("私钥",text:$draft.identity)
-                    Toggle("解锁时将口令存入登录钥匙串",isOn:$remember)
-                    HStack {
-                        Button("解锁已配置的私钥"){m.auth(remember:remember)}
-                        Button("验证 SSH 连接"){m.auth(remember:false,trust:true)}
-                    }.disabled(m.verifying || draft != m.settings)
-                    Text("首次连接需核对 ED25519 主机指纹。服务器密钥变化时将停止连接。").font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
-                    if !m.issue.isEmpty {Text(m.issue).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled)}
-                }
-                Section("成片同步") {
-                    HStack {
-                        Text(draft.destination).lineLimit(2);Spacer()
-                        Button("选择文件夹"){
-                            let p = NSOpenPanel();p.canChooseDirectories = true;p.canChooseFiles = false
-                            if p.runModal() == .OK,let url = p.url {draft.destination = url.path}
-                        }
+    @State private var remember=false
+    @State private var keys=[String]()
+    @State private var aliases=[String]()
+    @State private var selected:String?
+    @State private var info=""
+    @State private var failure=""
+    @State private var confirmKey=false
+    @State private var confirmRemove=false
+    @State private var task:Task<Void,Never>?
+    private var locked:Bool {m.verifying || task != nil}
+    private var selection:Settings? {m.servers.first{$0.serverID==selected}}
+    private func load(_ server:Settings?) {
+        var value=server ?? Settings()
+        if server==nil {
+            value.identity=keys.first ?? value.identity
+            value.destination=home.appendingPathComponent("Movies/ComfyUI_Shorts/"+String(UUID().uuidString.prefix(8))).path
+        }
+        selected=server?.serverID; draft=value;info="";failure="";remember=false
+    }
+    private func work(_ body:@escaping @MainActor () async throws -> String) {
+        guard !locked else {return}
+        info="";failure=""
+        task=Task { @MainActor in
+            defer {task=nil}
+            do {info=try await body()}
+            catch {if !Task.isCancelled {failure=error.localizedDescription}}
+        }
+    }
+    private func importCommand() {
+        do {
+            draft=try Settings.imported(NSPasteboard.general.string(forType:.string) ?? "",into:draft)
+            info="已解析剪贴板，请核对连接信息与登录方式。";failure=""
+        } catch {failure=error.localizedDescription}
+    }
+    private func probe(enroll:Bool=false) {
+        work {
+            let result=try await Link.probe(draft,enroll:enroll)
+            if enroll {draft=result}
+            return enroll ? "专用密钥已验证。保存后将使用密钥登录。" : "连接成功 · "+result.endpoint
+        }
+    }
+    private var sidebar:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("服务器").font(.headline)
+            ScrollView {
+                VStack(spacing:4) {
+                    ForEach(m.servers,id:\.serverID) {s in
+                        Button {load(s)} label:{
+                            HStack {
+                                Image(systemName:"server.rack")
+                                VStack(alignment:.leading,spacing:4){
+                                    Text(s.title).lineLimit(1).truncationMode(.middle)
+                                    Text(s.method.rawValue+" · "+s.host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength:0)
+                                if s.serverID==m.settings.serverID {Image(systemName:"checkmark").foregroundStyle(sea)}
+                            }.padding(9).contentShape(Rectangle()).background(selected==s.serverID ? sea.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:9))
+                        }.buttonStyle(.plain).help(s.endpoint)
                     }
-                    Toggle("同步新视频",isOn:$draft.auto)
-                    Toggle("同时包含图片",isOn:$draft.photos)
-                    Toggle("同时包含音频",isOn:$draft.audio)
-                    Button("允许成片同步通知"){UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){_,_ in }}
                 }
-            }.formStyle(.grouped)
-            HStack {
-                Text("修改连接信息后请先保存，再解锁私钥。").foregroundStyle(.secondary)
-                Spacer()
-                Button("取消"){m.showSettings = false}.keyboardShortcut(.cancelAction)
-                Button("保存并部署"){m.apply(draft)}.keyboardShortcut(.defaultAction).disabled(m.verifying || m.transferring != nil)
             }
-        }.padding(20).frame(width:565,height:580)
+            Button {load(nil)} label:{Label("添加服务器",systemImage:"plus")}
+            Button("移除配置…"){confirmRemove=true}
+                .disabled(selection==nil || selected==m.settings.serverID)
+                .help("请先切换到其他服务器，再移除旧配置。")
+        }.padding(.vertical,8).frame(width:176)
+    }
+    @ViewBuilder private var credentials:some View {
+        if draft.method == .config {
+            HStack {
+                TextField("Host 别名",text:Binding(get:{draft.alias ?? ""},set:{draft.alias=$0}))
+                Menu("已发现的主机") {
+                    ForEach(aliases,id:\.self){a in Button(a){draft.alias=a}}
+                }.fixedSize().disabled(aliases.isEmpty)
+            }
+            Text("使用本机 ~/.ssh/config，可手填 Include 中的别名。支持 ProxyJump。仅选择可信配置，其中的命令可能由 SSH 执行。")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            TextField("主机",text:$draft.host,prompt:Text("IP 或域名"))
+            HStack(spacing:20) {
+                TextField("登录名",text:$draft.user)
+                TextField("端口",text:$draft.port).frame(width:118)
+            }
+            if draft.method == .key {
+                HStack {
+                    TextField("私钥",text:$draft.identity)
+                    Menu("选择私钥") {
+                        ForEach(keys,id:\.self){k in Button(k){draft.identity=k}}
+                        Button("浏览…") {
+                            let p=NSOpenPanel();p.showsHiddenFiles=true;p.canChooseDirectories=false
+                            p.directoryURL=home.appendingPathComponent(".ssh")
+                            if p.runModal() == .OK,let path=p.url?.path {draft.identity=path}
+                        }
+                    }.fixedSize()
+                }
+                HStack {
+                    Button("解锁私钥"){work {try await m.link.unlock(draft,remember:remember);return "已解锁所选私钥"}}
+                    Toggle("解锁时将口令存入钥匙串",isOn:$remember)
+                }
+            } else {
+                Text("连接时在安全窗口输入密码，可勾选存入登录钥匙串。验证码每次单独输入。")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("配置免密登录…"){confirmKey=true}
+                    Button("忘记已存密码"){work {
+                        _=try draft.sshConfig()
+                        try await m.link.forgetPassword(draft)
+                        return "已清除该账号保存的密码"
+                    }}
+                }
+            }
+        }
+    }
+    private var form:some View {
+        Form {
+            Section {
+                TextField("名称",text:Binding(get:{draft.name ?? ""},set:{draft.name=$0}),prompt:Text("可选，例如云端工作站"))
+                Picker("登录方式",selection:$draft.method) {
+                    ForEach(Login.allCases,id:\.self){v in Text(v.rawValue).tag(v)}
+                }.pickerStyle(.segmented)
+                credentials
+                HStack {
+                    Button("测试连接"){probe()}
+                    Text("首次连接请核对主机指纹。测试不会部署服务。").font(.caption).foregroundStyle(.secondary)
+                }
+            } header:{
+                HStack {
+                    Text("Linux GPU 服务器")
+                    Spacer()
+                    Button("粘贴 SSH 命令"){importCommand()}.help("例如 ssh -p 2222 user@example.org")
+                }
+            }
+            Section("成片同步") {
+                HStack {
+                    Text(draft.destination).lineLimit(2).truncationMode(.middle);Spacer()
+                    Button("选择文件夹"){
+                        let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=true
+                        if p.runModal() == .OK,let url=p.url {draft.destination=url.path}
+                    }
+                }
+                HStack {
+                    Toggle("同步新视频",isOn:$draft.auto)
+                    Toggle("图片",isOn:$draft.photos)
+                    Toggle("音频",isOn:$draft.audio)
+                    Button("允许同步通知"){UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){_,_ in }}
+                }
+            }
+        }.formStyle(.grouped)
+    }
+    var body:some View {
+        VStack(spacing:12) {
+            HStack(alignment:.top,spacing:14) {
+                sidebar
+                Divider()
+                form
+            }.disabled(locked)
+            Divider()
+            HStack {
+                if locked {ProgressView().controlSize(.small)}
+                Text(locked ? "正在处理 SSH 请求…" : (!failure.isEmpty ? failure : (!info.isEmpty ? info : (m.canSwitch ? "保存后自动部署，下次启动连接所选服务器。" : "请等待当前操作结束后再切换。"))))
+                    .font(.callout).lineLimit(3).foregroundStyle(failure.isEmpty ? Color.secondary : .orange).textSelection(.enabled)
+                Spacer()
+                Button(locked ? "停止" : "取消"){
+                    if let task {task.cancel()} else {m.showSettings=false}
+                }.keyboardShortcut(.cancelAction)
+                Button("保存并部署"){
+                    work {
+                        let s=try await m.link.resolve(draft)
+                        try Task.checkCancellation()
+                        try m.apply(s)
+                        return ""
+                    }
+                }.keyboardShortcut(.defaultAction).disabled(locked || !m.canSwitch)
+            }
+        }.padding(18).frame(width:765,height:min(642,(NSScreen.main?.visibleFrame.height ?? 790)-75))
+        .background(Color(nsColor:.windowBackgroundColor))
+        .interactiveDismissDisabled(locked)
+        .onChange(of:draft) {_,_ in
+            if task==nil && !info.hasPrefix("已解析剪贴板") && !info.hasPrefix("专用密钥") { info="";failure="" }
+        }
+        .onAppear {
+            selected=m.settings.host.isEmpty ? nil : m.settings.serverID
+            keys=Settings.keys
+            if selected==nil {draft.identity=keys.first ?? draft.identity}
+            if let text=try? String(contentsOf:home.appendingPathComponent(".ssh/config"),encoding:.utf8) {
+                aliases=Settings.aliases(in:text)
+            }
+        }
+        .alert("为此服务器配置免密登录？",isPresented:$confirmKey) {
+            Button("取消",role:.cancel){}
+            Button("生成并添加公钥"){probe(enroll:true)}
+        } message:{
+            Text("将为 "+draft.endpoint+" 在 Mac 的 ~/.ssh 下生成或复用专用 Ed25519 私钥（无口令，仅本人可读），将公钥追加到服务器 authorized_keys，并用新连接验证。已有密钥会保留。移除配置不会撤销授权。")
+        }
+        .alert("移除该服务器配置？",isPresented:$confirmRemove) {
+            Button("取消",role:.cancel){}
+            Button("移除",role:.destructive){
+                if let selected {do {try m.forgetServer(selected);load(m.settings)} catch {failure=error.localizedDescription}}
+            }
+        } message:{Text("仅从列表中移除。保留钥匙串、主机指纹、同步记录、成片及远端服务。")}
     }
 }

@@ -136,10 +136,10 @@ struct LaunchPlan {
     }
     func launch(_ plan:LaunchPlan,_ m:Model) {
         guard !running, m.online, !m.busy else {return}
-        running=true;error="";note=""
+        running=true;m.launching=true;error="";note=""
         let server=m.settings.serverID
         task=Task {
-            defer {running=false;task=nil}
+            defer {running=false;m.launching=false;task=nil}
             do {
                 let resources:[String:Any]=["gpus":plan.cards,"preset":plan.profile.id,"native":plan.native]
                 if plan.reuse==nil {

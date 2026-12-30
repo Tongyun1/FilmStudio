@@ -30,6 +30,31 @@ import SwiftUI
         precondition((try? s.sshConfig()) == nil)
         s = Settings()
         precondition(s.host.isEmpty && s.user.isEmpty)
+        let old=try JSONDecoder().decode(Settings.self,from:Data(#"{"host":"example.org","user":"artist","port":"22","identity":"~/.ssh/id_rsa","auto":true,"audio":false,"photos":false,"destination":"/tmp/out"}"#.utf8))
+        precondition(old.method == .key && old.serverID==digest("artist@example.org:22"))
+        let login=try Settings.imported("ssh -p 2222 root@example.org",into:old)
+        precondition(login.method == .password && login.port=="2222" && login.user=="root")
+        let keyed=try Settings.imported("ssh -i ~/.ssh/id_rsa -p2222 -l root example.org",into:old)
+        precondition(keyed.method == .key && keyed.serverID==login.serverID)
+        let alias=try Settings.imported("ssh example-gpu",into:old)
+        let resolved=try alias.resolving("user root\nhostname example.org\nport 2222\n")
+        precondition(resolved.method == .config && resolved.host=="example.org" && resolved.serverID != keyed.serverID)
+        precondition(Settings.aliases(in:"Host gpu1 gpu2 # note\nHost * !skip ?gpu\nHost=gpu1") == ["gpu1","gpu2"])
+        let args=try login.masterArguments(socket:"test")
+        precondition(args.contains("PubkeyAuthentication=no") && args.contains("StrictHostKeyChecking=ask"))
+        let channel=try login.sshConfig(socket:"test")
+        precondition(channel.contains("ProxyCommand /usr/bin/false") && !channel.contains("IdentityFile"))
+        for value in ["ssh -o ProxyCommand=id demo","ssh -p0 root@example.org","ssh -p 99999 root@example.org",
+                      "ssh demo;id","ssh demo echo","ssh root@demo\nid","ssh -i $(x) root@host","ssh -F config demo",
+                      "ssh -L8080:localhost:80 demo","scp foo demo","ssh root@-oProxyCommand"] {
+            precondition((try? Settings.imported(value,into:old))==nil)
+        }
+        var list=ServerList([old,login],active:keyed)
+        precondition(list.entries.count==2 && list.entries.last==keyed)
+        list.upsert(resolved)
+        list.remove(keyed.serverID)
+        precondition(list.entries==[old,resolved])
+        print("PASS legacy profile, SSH import, alias isolation, authentication and server switching")
         let c = Clip(rel:"8188/验收/镜头 '一' 01.mp4",bytes:9,mtime_ns:"1000",ready:true)
         var db = Inventory()
         db.discover(items,settings:s)
@@ -51,6 +76,9 @@ import SwiftUI
         try fm.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
         let original = Data("123456789".utf8)
         try original.write(to:file)
+        let firstServer=try Transfer(c,destination:destination.path,serverID:old.serverID)
+        let secondServer=try Transfer(c,destination:destination.path,serverID:login.serverID)
+        precondition(firstServer.part != secondServer.part)
         let copy = try Transfer(c,destination:destination.path)
         try Data("1234".utf8).write(to:copy.part)
         let rsync = Process()
@@ -165,6 +193,14 @@ import SwiftUI
             if let image=library.bitmapImageRepForCachingDisplay(in:library.bounds) {
                 library.cacheDisplay(in:library.bounds,to:image)
                 try image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/library.png"))
+            }
+            let settings=NSHostingView(rootView:Preferences(m:model,draft:login))
+            settings.frame=NSRect(x:0,y:0,width:765,height:642)
+            w.contentView=settings
+            settings.layoutSubtreeIfNeeded()
+            if let image=settings.bitmapImageRepForCachingDisplay(in:settings.bounds) {
+                settings.cacheDisplay(in:settings.bounds,to:image)
+                try image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:".build/servers.png"))
             }
             print("PASS UI and control guards")
         }

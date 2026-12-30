@@ -22,17 +22,19 @@ func read<T: Decodable>(_ type: T.Type, at file: URL) throws -> T {
 }
 
 struct Settings: Codable, Equatable {
+    var login:Login?, alias:String?, name:String?
     var host = "", user = "", port = "22", identity = "~/.ssh/id_ed25519"
     var destination = home.appendingPathComponent("Movies/ComfyUI_Shorts").path
     var auto = true, photos = false, audio = false
     var key: String { (identity as NSString).expandingTildeInPath }
-    var serverID: String { digest(user+"@"+host+":"+port) }
+    var serverID: String { digest(endpoint+(method == .config ? "#"+(alias ?? "") : "")) }
     var hostFile: URL { support.appendingPathComponent("host-"+serverID) }
-    func sshConfig(offset: Int = 10000, remoteHome:String?=nil) throws -> String {
-        guard host.range(of:"^[a-zA-Z0-9][a-zA-Z0-9.-]*$",options:.regularExpression) != nil,
-              user.range(of:"^[a-zA-Z_][a-zA-Z0-9_-]*$",options:.regularExpression) != nil,
-              let p = UInt16(port), p > 0, key.hasPrefix("/"),
-              key.rangeOfCharacter(from: CharacterSet(charactersIn:"\"\\%$\n\r").union(.controlCharacters)) == nil
+    func sshConfig(offset: Int = 10000, remoteHome:String?=nil, socket:String="~/.ssh/filmstudio3-%C") throws -> String {
+        guard Self.validName(host), !user.contains(where: \.isWhitespace),
+              user.range(of:"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$",options:.regularExpression) != nil,
+              let p = UInt16(port), p > 0, String(p)==port,
+              method != .config || Self.validName(alias ?? ""),
+              method != .key || (key.hasPrefix("/") && !key.contains(where: { $0.isNewline }))
         else { throw Problem("请检查主机名、用户名、SSH 端口和私钥路径。") }
         let remote = remoteHome ?? "/home/"+user
         guard remote.range(of:"^/[a-zA-Z0-9_./-]+$",options:.regularExpression) != nil,
@@ -43,22 +45,19 @@ struct Settings: Codable, Equatable {
             HostName \(host)
             User \(user)
             Port \(p)
-            IdentityFile "\(key)"
-            IdentitiesOnly yes
+            ControlPath "\(socket)"
+            ProxyCommand /usr/bin/false
+            BatchMode yes
             StrictHostKeyChecking yes
             HostKeyAlias film-host
-            HostKeyAlgorithms ssh-ed25519
             UserKnownHostsFile "\(hostFile.path)"
             GlobalKnownHostsFile /dev/null
             UpdateHostKeys no
-            UseKeychain yes
-            AddKeysToAgent yes
             ServerAliveInterval 30
             ServerAliveCountMax 3
             ConnectTimeout 10
         Host film-host-comfy
             ExitOnForwardFailure yes
-            ControlPath ~/.ssh/filmstudio2-%C
             LocalForward 127.0.0.1:\(8180+offset) \(remote)/.local/state/comfy-studio/studio-v2.sock
         """ + "\n" + maps.joined(separator:"\n") + "\n"
     }
@@ -174,7 +173,7 @@ struct Transfer {
         }
         return dir
     }
-    init(_ c: Clip, destination: String) throws {
+    init(_ c: Clip, destination: String, serverID:String = "local") throws {
         guard c.valid, c.ready, destination.hasPrefix("/") else { throw Problem("文件路径或状态无效") }
         clip = c
         try fm.createDirectory(atPath:destination,withIntermediateDirectories:true)
@@ -182,9 +181,9 @@ struct Transfer {
         let cloud=home.appendingPathComponent("Library/CloudStorage").path+"/"
         // OneDrive must never sync rsync's list, probe or partially written video.
         if root.path.hasPrefix(cloud) {
-            staging = try Self.directory(support, ["Transfers",c.id])
+            staging = try Self.directory(support, ["Transfers",serverID,c.id])
         } else {
-            staging = try Self.directory(root, [".filmstudio-transfer", c.id])
+            staging = try Self.directory(root, [".filmstudio-transfer",serverID,c.id])
         }
         list = staging.appendingPathComponent(".list")
         let folder = try Self.directory(staging, Array(c.rel.components(separatedBy:"/").dropLast()))

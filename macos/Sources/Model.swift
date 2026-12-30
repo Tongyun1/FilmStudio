@@ -17,6 +17,9 @@ import UserNotifications
     private var ticker: Task<Void,Never>?, worker: Task<Void,Never>?, scanner: Task<Void,Never>?
     private var generation = 0, controlBusy = false
     private var previewIDs = Set<String>()
+    @Published private(set) var servers=[Settings]()
+    @Published var launching=false
+    private let serverFile=support.appendingPathComponent("servers.json")
     private let configFile = support.appendingPathComponent("settings.json")
     private var ledger: URL {support.appendingPathComponent(settings.serverID+".json")}
     private var rsyncTool: String?
@@ -63,10 +66,11 @@ import UserNotifications
         Task { await checkRelease() }
         do {
             if fm.fileExists(atPath:configFile.path) { settings = try read(Settings.self,at:configFile) }
+            let saved=fm.fileExists(atPath:serverFile.path) ? try read([Settings].self,at:serverFile) : []
+            servers=ServerList(saved,active:settings).entries
             link.onProgress = { [weak self] text in self?.status=text }
             guard !settings.host.isEmpty else { status="配置服务器";showSettings=true;return }
-            try link.configure(settings)
-            try save(settings,to:configFile)
+            try saveServer(settings)
             try loadInventory()
         } catch { issue = error.localizedDescription; status = "检查设置"; return }
         monitor.pathUpdateHandler = { [weak self] path in
@@ -83,34 +87,50 @@ import UserNotifications
         ledgerOK = true
     }
     func persist() {
-        guard ledgerOK else { return }
+        guard ledgerOK, !settings.host.isEmpty else { return }
         do { try save(inventory,to:ledger) }
         catch { paused = true; syncIssue = "无法写入同步记录 · "+error.localizedDescription }
     }
-    func apply(_ new: Settings) {
-        do {
-            _ = try new.sshConfig()
-            guard transferring == nil, deleting==nil else { throw Problem("请等待当前同步完成或暂停后修改连接。") }
-            rsyncTool = nil
-            let changed = settings.serverID != new.serverID
-            try save(new,to:configFile)
-            settings = new
-            if changed {
-                clips = []; state = Snapshot(); selected = []; previewIDs = []; lastOK = nil
-                try loadInventory()
-            }
-            showSettings = false
-            restart(force:true)
-        } catch { issue = error.localizedDescription }
+    var canSwitch:Bool { transferring==nil && deleting==nil && !launching && !controlBusy }
+    private func saveServer(_ s:Settings) throws {
+        try fm.createDirectory(at:support,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let list=ServerList(servers,active:s).entries
+        try save(list,to:serverFile)
+        try save(s,to:configFile)
+        servers=list
     }
-    func auth(remember:Bool,trust:Bool=false) {
+    func forgetServer(_ id:String) throws {
+        guard id != settings.serverID else {throw Problem("请先切换至其他服务器。")}
+        var list=ServerList(servers,active:settings)
+        list.remove(id)
+        try save(list.entries,to:serverFile)
+        servers=list.entries
+    }
+    func apply(_ new: Settings) throws {
+        _ = try new.sshConfig()
+        guard canSwitch else { throw Problem("请等待同步、删除或部署结束后再切换。") }
+        let changed=settings.serverID != new.serverID
+        let next=support.appendingPathComponent(new.serverID+".json")
+        let initial = changed && fm.fileExists(atPath:next.path) ? try read(Inventory.self,at:next) : Inventory()
+        try saveServer(new)
+        if changed {
+            clips=[];state=Snapshot();selected=[];previewIDs=[];lastOK=nil
+            inventory=initial;ledgerOK=true;paused=false;syncIssue="";notice="";message=""
+            logs=[];logText="";progress=0;target=8188
+        }
+        rsyncTool=nil
+        settings=new
+        showSettings=false
+        restart(force:true)
+    }
+    func auth(remember:Bool) {
         guard !verifying else {return}
         verifying = true
         issue = ""
         Task {
             defer { verifying = false }
             do {
-                if trust {try await link.trust()} else {try await link.unlock(settings,remember:remember)}
+                try await link.unlock(settings,remember:remember)
                 showSettings = false
                 restart()
             } catch {issue = error.localizedDescription; log(issue)}
@@ -126,6 +146,7 @@ import UserNotifications
         await link.shutdown()
     }
     func restart(force: Bool = false) {
+        guard !settings.host.isEmpty else {showSettings=true;return}
         let old = ticker, oldWorker = worker, oldScanner = scanner
         cancelLocal()
         let token = generation
@@ -165,14 +186,22 @@ import UserNotifications
                     online = false; worker?.cancel(); scanner?.cancel()
                     let msg = error.localizedDescription.trimmingCharacters(in:.whitespacesAndNewlines)
                     log(msg)
-                    if msg.contains("已取消主机验证") || msg.contains("安装包") || msg.contains("Traceback") || msg.contains("服务器版本") || msg.contains("工作台或下载队列") {
+                    await link.disconnect()
+                    guard token==generation else {return}
+                    if msg.contains("找不到可读取的私钥") || msg.contains("SSH 别名") || msg.contains("已取消主机验证") || msg.contains("安装包") || msg.contains("Traceback") || msg.contains("服务器版本") || msg.contains("工作台或下载队列") {
                         status="检查部署";issue=msg;return
                     }
-                    if msg.contains("Permission denied (") || msg.contains("publickey") {
-                        status = "需要认证"; issue = "请在设置中解锁 SSH 私钥，然后重新连接。"; return
+                    if msg.contains("Permission denied (") || msg.contains("publickey") || msg.contains("SSH 认证") || msg.contains("Too many authentication failures") {
+                        status = "需要认证"
+                        switch settings.method {
+                        case .key:issue="请检查 SSH 私钥，或解锁后再连接。"
+                        case .password:issue="密码登录未成功。请核对用户名、服务器认证方式，或在设置中忘记已保存的密码后重试。"
+                        case .config:issue="请检查 SSH Config、跳板机与身份验证设置。"
+                        }
+                        return
                     }
                     if msg.contains("Host key verification") || msg.contains("IDENTIFICATION HAS CHANGED") {
-                        status = "核对主机"; issue = "服务器 主机指纹与部署记录不匹配，请联系管理员核对。"; return
+                        status = "核对主机"; issue = "尚未信任服务器或主机密钥已变化，请核实指纹后重连。"; return
                     }
                     if msg.contains("Address already in use") || msg.contains("Could not request local forwarding") {
                         status = "端口冲突"; issue = "本地端口被占用，请关闭旧隧道后重连。"+msg; return
@@ -238,7 +267,7 @@ import UserNotifications
                   fm.isWritableFile(atPath:root.path) else {throw Problem("请指定可写入的文件夹。")}
             var updated=settings
             updated.destination=root.path
-            try save(updated,to:configFile)
+            try saveServer(updated)
             settings=updated
             syncIssue="";notice="新成片将保存到 "+root.path
         } catch {syncIssue=error.localizedDescription}
@@ -330,7 +359,7 @@ import UserNotifications
     }
     func setAutomatic(_ enabled:Bool) {
         settings.auto = enabled
-        do { try save(settings,to:configFile) } catch { syncIssue = error.localizedDescription }
+        do { try saveServer(settings) } catch { syncIssue = error.localizedDescription }
         if enabled { scan() }
     }
     func pause() {
@@ -346,7 +375,7 @@ import UserNotifications
             defer { if token == generation { inventory.inFlight = nil; persist(); transferring = nil; if !paused { pump() } } }
             do {
                 _ = try await api.verify(c)
-                let copy = try Transfer(c,destination:settings.destination)
+                let copy = try Transfer(c,destination:settings.destination,serverID:settings.serverID)
                 if rsyncTool == nil {
                     let probe = copy.staging.appendingPathComponent(".probe")
                     try Data().write(to:probe,options:.atomic)

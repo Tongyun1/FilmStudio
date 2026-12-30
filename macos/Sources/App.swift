@@ -1,5 +1,11 @@
 import SwiftUI
 
+// Recreate server-specific workbench and model-center state on each switch.
+struct StudioRoot:View {
+    @ObservedObject var m:Model
+    var body:some View { StudioView(m:m).id(m.settings.serverID) }
+}
+
 @main
 @MainActor final class StudioDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
@@ -47,7 +53,7 @@ import SwiftUI
         window = NSWindow(contentRect:NSRect(x:0,y:0,width:1060,height:790),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
         window.title = "电影工坊"
         window.isReleasedWhenClosed = false
-        let view = NSHostingView(rootView:StudioView(m:model))
+        let view = NSHostingView(rootView:StudioRoot(m:model))
         window.contentView = view
         window.setContentSize(NSSize(width:1060,height:min(790,(NSScreen.main?.visibleFrame.height ?? 840)-50)))
         window.center()
